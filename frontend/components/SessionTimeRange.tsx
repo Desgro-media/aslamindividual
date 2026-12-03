@@ -2,13 +2,14 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import { AlertTriangle, Clock } from "lucide-react";
-import { addMinutesToTime, format12, formatSessionLength, minutesBetween, sessionRangeError, toHm } from "../lib/sessionLength";
+import { addMinutesToTime, endsNextDay, format12, formatSessionLength, minutesBetween, sessionRangeError, toHm } from "../lib/sessionLength";
 import { getTimeCheck, TimeCheck } from "../lib/profileApi";
 import TimeField12 from "./TimeField12";
 
 // The doctor types when the session starts and when it ends — nothing is picked
 // from a fixed grid, because real sessions don't run to a fixed length. Used by
-// the schedule, add-past-session and edit-session forms.
+// the schedule, add-past-session and edit-session forms. Any start and end are
+// allowed; an End earlier than the Start means the next day.
 //
 //  - Typing a Start moves the End with it (the length is kept); the first Start
 //    fills End with `defaultMinutes` until the doctor sets an End of their own.
@@ -143,7 +144,7 @@ export default function SessionTimeRange({
         </p>
       ) : rangeOk ? (
         <p style={{ fontSize: 12, color: "var(--accent)", fontWeight: 600, marginTop: 10, display: "flex", gap: 6, alignItems: "center" }}>
-          <Clock style={{ width: 13, height: 13, flexShrink: 0 }} /> Session runs {format12(startHm)} – {format12(endHm)} ({lengthLabel})
+          <Clock style={{ width: 13, height: 13, flexShrink: 0 }} /> Session runs {format12(startHm)} – {format12(endHm)}{endsNextDay(startHm, endHm) ? " next day" : ""} ({lengthLabel})
         </p>
       ) : null}
 

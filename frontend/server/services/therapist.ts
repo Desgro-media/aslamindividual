@@ -136,9 +136,11 @@ export async function getMySessionNotes(db: Db, me: AppUser): Promise<MySessionN
         `${base} AND a.status = 'COMPLETED' AND NOT EXISTS (SELECT 1 FROM session_note n WHERE n.appointment_id = a.id)
           ORDER BY a.appointment_date DESC, a.start_time DESC LIMIT 100`, [me.id, tenant]);
     const nowTime = `${String(Math.floor(nowMinutes() / 60)).padStart(2, "0")}:${String(nowMinutes() % 60).padStart(2, "0")}:00`;
+    // An end earlier than the start means the session finishes the following day.
+    const endDate = "(a.appointment_date + CASE WHEN a.end_time < a.start_time THEN 1 ELSE 0 END)";
     const awaitingCompletion = await db.many<NoteQueueItem>(
         `${base} AND a.status = 'CONFIRMED'
-            AND (a.appointment_date < $3 OR (a.appointment_date = $3 AND a.end_time <= $4))
+            AND (${endDate} < $3 OR (${endDate} = $3 AND a.end_time <= $4))
           ORDER BY a.appointment_date DESC, a.start_time DESC LIMIT 100`, [me.id, tenant, today(), nowTime]);
     const notes = await db.many<NoteListItem & Pick<SessionNote, "id">>(
         `SELECT a.id AS appointment_id, a.patient_id, p.name AS patient_name, a.appointment_date, a.start_time,

@@ -17,7 +17,7 @@ import CaseStatusChip from "../../../components/psyfos/CaseStatusChip";
 import { useServiceNames } from "../../../components/psyfos/SessionBits";
 import SessionTimeRange from "../../../components/SessionTimeRange";
 import type { TimeCheck } from "../../../lib/profileApi";
-import { minutesBetween, parseServiceDuration, sessionRangeError, DEFAULT_SESSION_MINUTES } from "../../../lib/sessionLength";
+import { endsNextDay, minutesBetween, parseServiceDuration, sessionRangeError, DEFAULT_SESSION_MINUTES } from "../../../lib/sessionLength";
 
 type Appointment = {
   id: number;
@@ -258,9 +258,7 @@ function AppointmentsView() {
 
   const getDuration = (apt: Appointment) => {
     if (apt.status === "DEMO_CALL_PENDING" || !apt.startTime || !apt.endTime) return null;
-    const [sh, sm] = apt.startTime.split(":").map(Number);
-    const [eh, em] = apt.endTime.split(":").map(Number);
-    return (eh * 60 + em) - (sh * 60 + sm);
+    return minutesBetween(apt.startTime, apt.endTime);
   };
 
   const getSessionName = (sessionType?: string) => {
@@ -717,7 +715,7 @@ function AppointmentsView() {
                   {[
                     { icon: <Calendar style={{ width: 13, height: 13, color: "var(--accent)" }} />, label: "Date",     value: selected.status === "DEMO_CALL_PENDING" ? "—" : (selected.appointmentDate || "—") },
                     { icon: <Clock    style={{ width: 13, height: 13, color: "var(--accent)" }} />, label: "Time",     value: selected.status === "DEMO_CALL_PENDING" ? "—" : (selected.startTime || "—") },
-                    { icon: <Timer    style={{ width: 13, height: 13, color: "var(--accent)" }} />, label: "End Time", value: selected.status === "DEMO_CALL_PENDING" ? "—" : (selected.endTime || "—") },
+                    { icon: <Timer    style={{ width: 13, height: 13, color: "var(--accent)" }} />, label: "End Time", value: selected.status === "DEMO_CALL_PENDING" ? "—" : selected.endTime ? `${selected.endTime}${endsNextDay(selected.startTime, selected.endTime) ? " (next day)" : ""}` : "—" },
                     { icon: <Tag      style={{ width: 13, height: 13, color: "var(--accent)" }} />, label: "Session",  value: getSessionName(selected.sessionType) },
                     ...(selected.status !== "DEMO_CALL_PENDING" ? [{
                       icon: selected.mode === "ONLINE"

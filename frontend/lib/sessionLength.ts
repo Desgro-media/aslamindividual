@@ -1,17 +1,24 @@
 // Session length ("how long does one session run") — shared by the
 // availability editor (slot spacing) and the manual-scheduling / past-session /
 // edit-session forms (per-appointment length), so they all offer the same
-// choices and agree on the limits. The backend enforces the same range
-// (see SessionDurations.java) — these constants are for the UI, not a
-// substitute for that check.
+// choices.
+//
+// A session staff type by hand may start at any hour and last any length under
+// 24 hours: an End earlier than the Start means it finishes the next day. The
+// backend applies the same rule (server/time.ts).
 
+// Bounds for DEFAULTS only (a service's length, availability slot spacing).
 export const MIN_SESSION_MINUTES = 15;
 export const MAX_SESSION_MINUTES = 240;
 export const DEFAULT_SESSION_MINUTES = 60;
+const MINUTES_PER_DAY = 24 * 60;
 
 // Same labels the availability editor has always shown: "60 min", "90 min", "2 hrs".
+// Very long sessions read as "9 hrs 20 min", so a mistyped AM/PM stands out.
 export function formatSessionLength(minutes: number): string {
-  return minutes > 60 && minutes % 60 === 0 ? `${minutes / 60} hrs` : `${minutes} min`;
+  if (minutes > 60 && minutes % 60 === 0) return `${minutes / 60} hrs`;
+  if (minutes > MAX_SESSION_MINUTES) return `${Math.floor(minutes / 60)} hrs ${minutes % 60} min`;
+  return `${minutes} min`;
 }
 
 const PRESET_MINUTES = [15, 30, 45, 50, 60, 75, 90, 120, 150, 180];
@@ -57,27 +64,31 @@ function toMinuteOfDay(time?: string | null): number | null {
   return h * 60 + m;
 }
 
-// Whole minutes between two "HH:mm[:ss]" strings; 0 when either is missing or
-// the range is empty (e.g. a demo-call placeholder stored as 00:00–00:00).
+// Whole minutes between two "HH:mm[:ss]" strings, across midnight if need be;
+// 0 when either is missing or the range is empty (e.g. a demo-call placeholder
+// stored as 00:00–00:00).
 export function minutesBetween(start?: string | null, end?: string | null): number {
   const s = toMinuteOfDay(start);
   const e = toMinuteOfDay(end);
-  if (s === null || e === null || e <= s) return 0;
-  return e - s;
+  if (s === null || e === null) return 0;
+  return (e - s + MINUTES_PER_DAY) % MINUTES_PER_DAY;
+}
+
+// Whether a session with these times finishes on the day after it starts.
+export function endsNextDay(start?: string | null, end?: string | null): boolean {
+  const s = toMinuteOfDay(start);
+  const e = toMinuteOfDay(end);
+  return s !== null && e !== null && e < s;
 }
 
 // Why a typed Start/End pair can't be booked, or null when it's fine (or not
-// filled in yet — the form decides whether a missing value blocks saving). Same
-// limits the backend enforces: end after start, 15 to 240 minutes.
+// filled in yet — the form decides whether a missing value blocks saving).
 export function sessionRangeError(start?: string | null, end?: string | null): string | null {
   if (!start || !end) return null;
   const s = toMinuteOfDay(start);
   const e = toMinuteOfDay(end);
   if (s === null || e === null) return "Enter both times as hours and minutes.";
-  if (e <= s) return "End time must be after the start time.";
-  const len = e - s;
-  if (len < MIN_SESSION_MINUTES) return `A session must be at least ${MIN_SESSION_MINUTES} minutes.`;
-  if (len > MAX_SESSION_MINUTES) return `A session can be at most ${MAX_SESSION_MINUTES / 60} hours.`;
+  if (e === s) return "Start and End can't be the same time.";
   return null;
 }
 
@@ -116,12 +127,11 @@ export function from12(hour: string, minute: string, mer: string): string {
   return `${String(h24).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
 }
 
-// "09:00" + 90 -> "10:30". Null if it would run past midnight (the backend
-// refuses those too), so callers can hide the hint instead of showing "00:30".
+// "09:00" + 90 -> "10:30", wrapping past midnight ("23:30" + 60 -> "00:30").
+// Null only when `time` isn't a time.
 export function addMinutesToTime(time: string, minutes: number): string | null {
   const s = toMinuteOfDay(time);
   if (s === null) return null;
-  const end = s + minutes;
-  if (end >= 24 * 60) return null;
+  const end = (s + minutes) % MINUTES_PER_DAY;
   return `${String(Math.floor(end / 60)).padStart(2, '0')}:${String(end % 60).padStart(2, '0')}`;
 }

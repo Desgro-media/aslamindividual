@@ -3,6 +3,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { CheckCircle2, CalendarPlus, ClipboardList, Loader2 } from "lucide-react";
 import api from "../../lib/api";
+import { minutesBetween } from "../../lib/sessionLength";
 import {
   CASE_STATUS_OPTIONS, CaseStatus, addDays, caseStatusMeta, errMessage, fmtDay, fmtTime, localDate,
 } from "../../lib/psyfos";
@@ -28,12 +29,6 @@ const SOAP = [
   { key: "assessment", label: "Assessment", hint: "Clinical impression",     placeholder: "Formulation, progress against goals…" },
   { key: "plan",       label: "Plan",       hint: "Next steps",              placeholder: "Interventions, homework, referrals…" },
 ] as const;
-
-function minutesBetween(a: string, b: string) {
-  const [ah, am] = a.split(":").map(Number);
-  const [bh, bm] = b.split(":").map(Number);
-  return bh * 60 + bm - (ah * 60 + am);
-}
 
 /**
  * The therapist's end-of-session wrap-up, in one place:
