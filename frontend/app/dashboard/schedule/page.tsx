@@ -6,6 +6,7 @@ import {
   CalendarDays, CheckCircle2, ChevronLeft, ChevronRight, Clock, FileText, RefreshCw, UserRound, AlertCircle,
 } from "lucide-react";
 import api from "../../../lib/api";
+import { minutesBetween } from "../../../lib/sessionLength";
 import {
   addDays, fmtDay, fmtDayLong, fmtTime, localDate, relativeDay, errMessage,
 } from "../../../lib/psyfos";
@@ -24,8 +25,7 @@ type Item = {
   returningPatient?: boolean;
 };
 
-const mins = (t: string) => { const [h, m] = t.split(":").map(Number); return h * 60 + m; };
-const durationOf = (i: Item) => Math.max(0, mins(i.endTime) - mins(i.startTime));
+const durationOf = (i: Item) => minutesBetween(i.startTime, i.endTime);
 
 export default function SchedulePage() {
   const today = localDate();

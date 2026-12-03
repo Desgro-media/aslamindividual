@@ -1769,10 +1769,7 @@ export default function ClientTimelinePage() {
                                 mode: apt.mode || "",
                                 // Prefill with the end it actually has; a placeholder row
                                 // with no real length starts with End empty ("keep existing").
-                                endTime: (() => {
-                                  const len = minutesBetween(apt.startTime, apt.endTime);
-                                  return len >= MIN_SESSION_MINUTES && len <= MAX_SESSION_MINUTES ? toHm(apt.endTime) : "";
-                                })(),
+                                endTime: minutesBetween(apt.startTime, apt.endTime) > 0 ? toHm(apt.endTime) : "",
                               });
                               setEditSessionOpen(true);
                             }}

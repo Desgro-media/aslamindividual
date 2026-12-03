@@ -8,7 +8,7 @@ import {
     requireValidSessionMinutes, timeToMinutes, isValidSessionMinutes,
 } from "../time";
 import { AppUser, Appointment, ClinicService, Lead, Patient, Roles } from "../types";
-import { resolveBookablePrice } from "./availability";
+import { busyRanges, resolveBookablePrice } from "./availability";
 import { createInvoiceForAppointment, markAppointmentInvoiceAsPaid } from "./invoices";
 import { sendBookingApproved, sendBookingCancelled, sendPaymentLink } from "./notifications";
 import { resolveBookableDoctorId, resolveTenantStaffId } from "./staffResolution";
@@ -181,10 +181,7 @@ export function parseManualBookingRequest(body: JsonObject): ManualBookingReques
     const staffId = optInt(body, "staffId");
     const paymentHandledBy = oneOf(body, "paymentHandledBy", ["SELF", "RECEPTION"], "Payment handler must be SELF or RECEPTION");
     const durationMinutes = optInt(body, "durationMinutes");
-    if (durationMinutes !== null) {
-        if (durationMinutes < 15) throw badRequest("Session length must be at least 15 minutes");
-        if (durationMinutes > 240) throw badRequest("Session length can't be more than 240 minutes");
-    }
+    if (durationMinutes !== null) requireValidSessionMinutes(durationMinutes);
     return { patientName, patientEmail, patientPhone, appointmentDate, startTime, sessionType, notes, mode, staffId, paymentHandledBy, durationMinutes };
 }
 
@@ -205,20 +202,17 @@ export async function resolveSessionDurationMinutes(db: Db, sessionType: string 
     return svc ? parseServiceDuration(svc.duration) : DEFAULT_SESSION_MINUTES;
 }
 
-// Authoritative calendar-conflict check for one practitioner on one date.
-// Mode-agnostic on purpose (one person can't run two sessions at once) and keyed
-// by the specific practitioner, not the tenant.
+// Authoritative calendar-conflict check for one practitioner, for a session of
+// `minutes` starting on `date` (it may run into the next day). Mode-agnostic on
+// purpose (one person can't run two sessions at once) and keyed by the specific
+// practitioner, not the tenant.
 async function assertSlotFree(
-    db: Db, doctorId: number, date: string, startMin: number, endMin: number,
+    db: Db, doctorId: number, date: string, startMin: number, minutes: number,
     excludeAppointmentId: number | null, conflictMessage: string
 ): Promise<void> {
-    const rows = await db.many<Appointment>(
-        "SELECT * FROM appointment WHERE appointment_date = $1 AND assigned_doctor_id = $2 AND status <> 'CANCELLED'",
-        [date, doctorId]
-    );
-    const clash = rows
+    const clash = (await busyRanges(db, doctorId, date))
         .filter((a) => excludeAppointmentId === null || a.id !== excludeAppointmentId)
-        .some((a) => overlaps(startMin, endMin, timeToMinutes(a.startTime)!, timeToMinutes(a.endTime)!));
+        .some((a) => overlaps(startMin, startMin + minutes, a.s, a.e));
     if (clash) throw conflict(conflictMessage);
 }
 
@@ -283,7 +277,7 @@ export async function bookAppointmentForOwner(
     const startMin = timeToMinutes(request.startTime)!;
     const endMin = endOfSession(startMin, slotDuration);
     await lockPractitioner(db, assignedDoctorId);
-    await assertSlotFree(db, assignedDoctorId, request.appointmentDate, startMin, endMin, null,
+    await assertSlotFree(db, assignedDoctorId, request.appointmentDate, startMin, slotDuration, null,
         "This slot was just booked — please choose another time.");
 
     // 4. Link to the patient's last active session for journey tracking
@@ -588,7 +582,7 @@ export async function convertDemoToAppointment(id: number, caller: AppUser, tena
         // Same authoritative overlap check as every other booking path — the
         // start time is typed freely, so nothing else stops a double-booking.
         await lockPractitioner(db, assignedDoctorId);
-        await assertSlotFree(db, assignedDoctorId, request.appointmentDate, startMin, endMin, id,
+        await assertSlotFree(db, assignedDoctorId, request.appointmentDate, startMin, slotDuration, id,
             "That time overlaps another session on this doctor's calendar — choose a different time or a shorter session length.");
         appt = await db.update<Appointment>("appointment", id, {
             appointmentDate: request.appointmentDate,
@@ -662,7 +656,7 @@ export async function updateAppointmentDetails(
             if (rangeChanged && appt.status !== "CANCELLED") {
                 const doctorId = appt.assignedDoctorId ?? appt.psychologistId;
                 await lockPractitioner(db, doctorId);
-                await assertSlotFree(db, doctorId, newDate, startMin, endMin, appt.id,
+                await assertSlotFree(db, doctorId, newDate, startMin, minutes, appt.id,
                     "That time overlaps another session on this doctor's calendar — choose a different time or a shorter session length.");
             }
             changes.appointmentDate = newDate;

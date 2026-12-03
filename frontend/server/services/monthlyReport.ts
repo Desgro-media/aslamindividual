@@ -107,7 +107,10 @@ export async function buildMonthlyReport(
     const upcoming = (await db.scalar<number>(
         `${cte} SELECT count(*) FROM appt WHERE status IN ('CONFIRMED', 'AWAITING_PAYMENT', 'PAYMENT_UNDER_REVIEW', 'PENDING') AND appointment_date >= '${todayStr}'`, withDoc)) ?? 0;
     const hours = r2(((await db.scalar<number>(
-        `${cte} SELECT COALESCE(SUM(EXTRACT(EPOCH FROM (end_time - start_time))), 0) FROM appt WHERE status = 'COMPLETED'`, withDoc)) ?? 0) / 3600);
+        // An end earlier than the start means the session ran past midnight: add the day back.
+        `${cte} SELECT COALESCE(SUM(EXTRACT(EPOCH FROM (end_time - start_time))
+                                    + CASE WHEN end_time < start_time THEN 86400 ELSE 0 END), 0)
+                  FROM appt WHERE status = 'COMPLETED'`, withDoc)) ?? 0) / 3600);
     const modeRows = await db.many<{ mode: string; n: number }>(
         `${cte} SELECT COALESCE(mode, 'OFFLINE') AS mode, count(*) AS n FROM appt WHERE status <> 'CANCELLED' GROUP BY 1`, withDoc);
     const byMode = { ONLINE: 0, OFFLINE: 0 };

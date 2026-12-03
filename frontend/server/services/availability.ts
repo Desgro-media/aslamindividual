@@ -1,7 +1,8 @@
 import type { Db } from "../db";
 import { badRequest, notFound } from "../http";
 import {
-    WEEKDAYS, dayOfWeek, overlaps, requireValidSessionMinutes, timeToMinutes, today, nowMinutes, minutesToHm, hm12,
+    MINUTES_PER_DAY, WEEKDAYS, addDays, dayOfWeek, minutesBetween, overlaps, requireValidSessionMinutes,
+    requireValidSlotInterval, timeToMinutes, today, nowMinutes, minutesToHm, hm12,
 } from "../time";
 import {
     AppUser, Appointment, AvailabilityBlock, ClinicService, DateOverride, DoctorServicePrice, WeeklySlot,
@@ -290,7 +291,7 @@ export async function addAvailabilityBlocks(
     const start = parseBlockTime(startTime, "Start time");
     const end = parseBlockTime(endTime, "End time");
     if (start >= end) throw badRequest("Start time must be before end time");
-    requireValidSessionMinutes(intervalMinutes);
+    requireValidSlotInterval(intervalMinutes);
     if (mode !== null && mode !== ONLINE && mode !== OFFLINE) throw badRequest("Mode must be ONLINE or OFFLINE");
 
     const days: string[] = [];
@@ -330,6 +331,28 @@ export async function clearDayBlocks(db: Db, doctorId: number, day: string, mode
         "DELETE FROM doctor_availability_block WHERE psychologist_id = $1 AND day_of_week = $2 AND mode = $3",
         [doctorId, day.toUpperCase(), resolveMode(mode)]
     );
+}
+
+// ── Booked time ──────────────────────────────────────────────────────────────
+
+export interface BusyRange { id: number; s: number; e: number; startTime: string }
+
+/**
+ * A doctor's non-cancelled sessions that can touch `date`, in minutes counted
+ * from 00:00 of that date. A session may run past midnight, so this includes
+ * the day before (negative `s`) and the day after (`s` of 1440 or more).
+ */
+export async function busyRanges(db: Db, doctorId: number, date: string): Promise<BusyRange[]> {
+    const dayBefore = addDays(date, -1);
+    const rows = await db.many<Appointment>(
+        "SELECT * FROM appointment WHERE appointment_date BETWEEN $1 AND $2 AND assigned_doctor_id = $3 AND status <> 'CANCELLED'",
+        [dayBefore, addDays(date, 1), doctorId]
+    );
+    return rows.map((a) => {
+        const offset = a.appointmentDate === date ? 0 : a.appointmentDate === dayBefore ? -MINUTES_PER_DAY : MINUTES_PER_DAY;
+        const s = offset + timeToMinutes(a.startTime)!;
+        return { id: a.id, s, e: s + minutesBetween(a.startTime, a.endTime), startTime: a.startTime };
+    });
 }
 
 // ── Slot computation ─────────────────────────────────────────────────────────
@@ -396,13 +419,9 @@ export async function getAvailableSlotsForDoctor(
         }
     }
 
-    // 4. Drop slots colliding with a non-cancelled appointment, slots already
-    //    past today, and slots whose session would run past midnight.
-    const active = await db.many<Appointment>(
-        "SELECT * FROM appointment WHERE appointment_date = $1 AND assigned_doctor_id = $2 AND status <> 'CANCELLED'",
-        [date, doctorId]
-    );
-    const booked = active.map((a) => ({ s: timeToMinutes(a.startTime)!, e: timeToMinutes(a.endTime)! }));
+    // 4. Drop slots colliding with a non-cancelled appointment and slots already
+    //    past today.
+    const booked = await busyRanges(db, doctorId, date);
     const isToday = date === today();
     const nowMin = nowMinutes();
     return [...slots]
@@ -410,7 +429,6 @@ export async function getAvailableSlotsForDoctor(
             const start = tryParseSlot(s);
             if (start === null) return false;
             if (isToday && start <= nowMin) return false;
-            if (start + candidateMinutes >= 24 * 60) return false;
             const end = start + candidateMinutes;
             return booked.every((a) => start !== a.s && !overlaps(start, end, a.s, a.e));
         })
@@ -436,8 +454,9 @@ const weekdayLabel = (dow: string) => dow.charAt(0) + dow.slice(1).toLowerCase()
 export async function checkTimeRange(
     db: Db, doctorId: number, date: string, isHoliday: boolean, mode: string | null, startMin: number, endMin: number
 ): Promise<TimeCheckDto> {
-    if (endMin <= startMin) throw badRequest("End time must be after the start time");
-    requireValidSessionMinutes(endMin - startMin);
+    if (endMin === startMin) throw badRequest("Start and End can't be the same time");
+    // An End earlier than the Start means the session finishes the next day.
+    const end = endMin > startMin ? endMin : endMin + MINUTES_PER_DAY;
     const resolvedMode = resolveMode(mode);
     const modeLabel = resolvedMode === ONLINE ? "online" : "in-person";
     const dow = dayOfWeek(date);
@@ -475,7 +494,7 @@ export async function checkTimeRange(
         for (const o of overrides) {
             if (o.available && o.slotTime !== null) { const m = tryParseSlot(o.slotTime); if (m !== null) openStarts.add(m); }
         }
-        const insideWindow = windows.some(([s, e]) => startMin >= s && endMin <= e);
+        const insideWindow = windows.some(([s, e]) => startMin >= s && end <= e);
         if (!insideWindow && !openStarts.has(startMin)) {
             if (windows.length === 0 && openStarts.size === 0) {
                 warnings.push(`No ${modeLabel} availability is set for ${weekdayLabel(dow)}s.`);
@@ -491,15 +510,12 @@ export async function checkTimeRange(
         }
     }
 
-    const active = await db.many<Appointment>(
-        "SELECT * FROM appointment WHERE appointment_date = $1 AND assigned_doctor_id = $2 AND status <> 'CANCELLED'",
-        [date, doctorId]
-    );
-    const hit = active
-        .map((a) => ({ s: timeToMinutes(a.startTime)!, e: timeToMinutes(a.endTime)! }))
+    const hit = (await busyRanges(db, doctorId, date))
         .sort((a, b) => a.s - b.s)
-        .find((a) => overlaps(startMin, endMin, a.s, a.e));
-    return { conflict: hit ? { startTime: minutesToHm(hit.s), endTime: minutesToHm(hit.e) } : null, warnings };
+        .find((a) => overlaps(startMin, end, a.s, a.e));
+    // `e` and `s` may fall outside this date; report them as times of day.
+    const timeOfDay = (m: number) => minutesToHm((m + MINUTES_PER_DAY) % MINUTES_PER_DAY);
+    return { conflict: hit ? { startTime: timeOfDay(hit.s), endTime: timeOfDay(hit.e) } : null, warnings };
 }
 
 /**

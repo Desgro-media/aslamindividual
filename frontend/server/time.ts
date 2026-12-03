@@ -174,17 +174,32 @@ export function startOfDay(date: string): Date {
 // ── SessionDurations ─────────────────────────────────────────────────────────
 // Single home for "how long is a session" so booking, editing, slot listing
 // and availability blocks cannot drift apart. A session's length is never
-// stored on its own — it is (endTime - startTime) on the appointment.
-export const MIN_SESSION_MINUTES = 15;
-export const MAX_SESSION_MINUTES = 240;
+// stored on its own — it follows from startTime and endTime on the appointment.
+// Staff may run a session at any hour and for any length under 24 hours: an
+// endTime EARLIER than the startTime means it ends the next day. endTime equal
+// to startTime only occurs on placeholder rows (00:00–00:00).
 export const DEFAULT_SESSION_MINUTES = 60;
-const MINUTES_PER_DAY = 24 * 60;
+export const MINUTES_PER_DAY = 24 * 60;
 
-export const isValidSessionMinutes = (m: number) => Number.isInteger(m) && m >= MIN_SESSION_MINUTES && m <= MAX_SESSION_MINUTES;
+// A session as staff book it.
+export const isValidSessionMinutes = (m: number) => Number.isInteger(m) && m > 0 && m < MINUTES_PER_DAY;
 
 export function requireValidSessionMinutes(m: number): number {
     if (!isValidSessionMinutes(m)) {
-        throw new ApiError(400, `Session length must be between ${MIN_SESSION_MINUTES} and ${MAX_SESSION_MINUTES} minutes`);
+        throw new ApiError(400, "A session must be longer than 0 minutes and shorter than 24 hours");
+    }
+    return m;
+}
+
+// Narrower bounds for a clinic's DEFAULTS only: the length read from a service's
+// free text, and the slot spacing of availability blocks.
+const MIN_DEFAULT_MINUTES = 15;
+const MAX_DEFAULT_MINUTES = 240;
+const isValidDefaultMinutes = (m: number) => Number.isInteger(m) && m >= MIN_DEFAULT_MINUTES && m <= MAX_DEFAULT_MINUTES;
+
+export function requireValidSlotInterval(m: number): number {
+    if (!isValidDefaultMinutes(m)) {
+        throw new ApiError(400, `Session length must be between ${MIN_DEFAULT_MINUTES} and ${MAX_DEFAULT_MINUTES} minutes`);
     }
     return m;
 }
@@ -205,23 +220,20 @@ export function parseServiceDuration(text: string | null | undefined): number {
     }
     if (!found) return DEFAULT_SESSION_MINUTES;
     const minutes = Math.round(total);
-    return isValidSessionMinutes(minutes) ? minutes : DEFAULT_SESSION_MINUTES;
+    return isValidDefaultMinutes(minutes) ? minutes : DEFAULT_SESSION_MINUTES;
 }
 
-// start + minutes, refusing anything that would run past midnight.
+/** The time of day a session ends, wrapping past midnight. */
 export function endOfSession(startMinute: number, minutes: number): number {
-    if (startMinute + minutes >= MINUTES_PER_DAY) {
-        throw new ApiError(400, "A session can't run past midnight — choose an earlier start time or a shorter session length.");
-    }
-    return startMinute + minutes;
+    return (startMinute + minutes) % MINUTES_PER_DAY;
 }
 
-/** Whole minutes from start to end ("HH:mm[:ss]"); <= 0 for a placeholder row. */
+/** Whole minutes from start to end ("HH:mm[:ss]"), across midnight if need be; 0 for a placeholder row. */
 export function minutesBetween(start: string | null | undefined, end: string | null | undefined): number {
     const s = timeToMinutes(start);
     const e = timeToMinutes(end);
     if (s === null || e === null) return 0;
-    return e - s;
+    return (e - s + MINUTES_PER_DAY) % MINUTES_PER_DAY;
 }
 
 /** Half-open interval overlap — back-to-back sessions do NOT overlap. */
